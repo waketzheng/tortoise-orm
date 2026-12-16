@@ -224,13 +224,17 @@ def expand_db_url(db_url: str, testing: bool = False) -> dict:
         db = DB_LOOKUP[db_backend]
     except KeyError:
         raise ConfigurationError(f"Unknown DB scheme: {db_backend}") from None
-    if db.get("skip_first_char", True):
+    if skip_first_char := db.get("skip_first_char", True):
         path: str | None = url.path[1:]
     else:
         path = url.netloc + url.path
 
     if not path:
-        if db_backend == "sqlite":
+        # sqlite-like backends (e.g. turso://db.sqlite3) with a file path mapping
+        # also require an explicit path.
+        if db_backend == "sqlite" or (
+            not skip_first_char and db["vmap"].get("path") == "file_path"
+        ):
             raise ConfigurationError("No path specified for DB_URL")
         # Other database backend accepts database name being None (but not empty string).
         path = None
