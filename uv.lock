@@ -4885,7 +4885,6 @@ wheels = [
 name = "tortoise-orm"
 source = { editable = "." }
 dependencies = [
-    { name = "aiosqlite" },
     { name = "anyio" },
     { name = "pypika-tortoise" },
     { name = "tomlkit", marker = "python_full_version < '3.11'" },
@@ -4921,6 +4920,9 @@ psycopg = [
 ]
 ptpython = [
     { name = "ptpython" },
+]
+sqlite = [
+    { name = "aiosqlite" },
 ]
 
 [package.dev-dependencies]
@@ -4978,7 +4980,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "aiomysql", marker = "extra == 'aiomysql'" },
-    { name = "aiosqlite", specifier = ">=0.16.0,<1.0.0" },
+    { name = "aiosqlite", marker = "extra == 'sqlite'", specifier = ">=0.16.0,<1.0.0" },
     { name = "anyio" },
     { name = "asyncmy", marker = "extra == 'asyncmy'", specifier = ">=0.2.12,<1.0.0" },
     { name = "asyncodbc", marker = "python_full_version < '4' and extra == 'asyncodbc'", specifier = ">=0.1.1,<1.0.0" },
@@ -4995,7 +4997,7 @@ requires-dist = [
     { name = "tzdata", marker = "sys_platform == 'win32'" },
     { name = "uvloop", marker = "implementation_name == 'cpython' and sys_platform != 'win32' and extra == 'accel'" },
 ]
-provides-extras = ["ipython", "ptpython", "accel", "asyncpg", "aiomysql", "asyncmy", "psycopg", "asyncodbc"]
+provides-extras = ["ipython", "ptpython", "accel", "sqlite", "asyncpg", "aiomysql", "asyncmy", "psycopg", "asyncodbc"]
 
 [package.metadata.requires-dev]
 contrib = [

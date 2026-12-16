@@ -3,12 +3,11 @@ from __future__ import annotations
 import asyncio
 import os
 import sqlite3
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from functools import wraps
 from itertools import count
-from typing import Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, cast
 
-import aiosqlite
 from pypika_tortoise import SQLLiteQuery
 
 from tortoise.backends.base.client import (
@@ -31,8 +30,25 @@ from tortoise.exceptions import (
     TransactionManagementError,
 )
 
+if TYPE_CHECKING:
+    from contextlib import AbstractAsyncContextManager
+
+    from aiosqlite import Connection as AiosqliteConnection
+
+    class Cursor(Protocol):
+        def execute(self, sql: str, parameters: Any = ...) -> Awaitable[Any]: ...
+
+    class AsyncSqliteConnection(Protocol):
+        def cursor(self) -> AbstractAsyncContextManager[Cursor, bool | None]: ...
+        def execute(self, sql: str, parameters: Any = ...) -> Awaitable[Any]: ...
+        async def close(self) -> None: ...
+        async def commit(self) -> None: ...
+        async def rollback(self) -> None: ...
+
+
 T = TypeVar("T")
 FuncType = Callable[..., Coroutine[None, None, T]]
+CONN = TypeVar("CONN", bound="AsyncSqliteConnection")
 
 
 def translate_exceptions(func: FuncType) -> FuncType:
@@ -48,7 +64,7 @@ def translate_exceptions(func: FuncType) -> FuncType:
     return translate_exceptions_
 
 
-class SqliteClient(BaseDBAsyncClient):
+class BaseSqliteClient(BaseDBAsyncClient, Generic[CONN]):
     executor_class = SqliteExecutor
     query_class = SQLLiteQuery
     schema_generator = SqliteSchemaGenerator
@@ -71,19 +87,18 @@ class SqliteClient(BaseDBAsyncClient):
         self.pragmas.pop("connection_name", None)
         self.pragmas.pop("fetch_inserted", None)
         self.pragmas.setdefault("journal_mode", "WAL")
-        self.pragmas.setdefault("journal_size_limit", 16384)
         self.pragmas.setdefault("foreign_keys", "ON")
 
-        self._connection: aiosqlite.Connection | None = None
+        self._connection: CONN | None = None
         self._lock = asyncio.Lock()
 
     async def create_connection(self, with_db: bool) -> None:
         if not self._connection:  # pragma: no branch
-            self._connection = await aiosqlite.connect(self.filename, isolation_level=None)
-            self._connection._conn.row_factory = sqlite3.Row
-            for pragma, val in self.pragmas.items():
-                cursor = await self._connection.execute(f"PRAGMA {pragma}={val}")
-                await cursor.close()
+            self._connection = await self._create_connection(with_db)
+            if self.pragmas:
+                async with self._connection.cursor() as cursor:
+                    for pragma, val in self.pragmas.items():
+                        await cursor.execute(f"PRAGMA {pragma}={val}")
             await self._post_connect()
             self.log.debug(
                 "Created connection %s with params: filename=%s %s",
@@ -91,6 +106,9 @@ class SqliteClient(BaseDBAsyncClient):
                 self.filename,
                 " ".join(f"{k}={v}" for k, v in self.pragmas.items()),
             )
+
+    async def _create_connection(self, with_db: bool) -> CONN:
+        raise NotImplementedError()  # pragma: nocoverage
 
     async def close(self) -> None:
         if self._connection:
@@ -169,6 +187,26 @@ class SqliteClient(BaseDBAsyncClient):
             await connection.executescript(query)
 
 
+class SqliteClient(BaseSqliteClient["AiosqliteConnection"]):
+    def __init__(self, file_path: str, **kwargs: Any) -> None:
+        super().__init__(file_path, **kwargs)
+        self.pragmas.setdefault("journal_size_limit", 16384)
+
+    async def _create_connection(self, with_db: bool) -> AiosqliteConnection:
+        try:
+            import aiosqlite
+        except ImportError as e:
+            raise ModuleNotFoundError(
+                "`aiosqlite` is required! You can install it by:\n"
+                "  pip install aiosqlite\n"
+                "Or:\n"
+                '  pip install "tortoise-orm[sqlite]"\n'
+            ) from e
+        conn = await aiosqlite.connect(self.filename, isolation_level=None)
+        conn._conn.row_factory = sqlite3.Row
+        return conn
+
+
 class SqliteTransactionContext(TransactionContext):
     """A SQLite-specific transaction context.
 
@@ -211,11 +249,11 @@ class SqliteTransactionContext(TransactionContext):
             self._trxlock.release()
 
 
-class SqliteTransactionWrapper(SqliteClient, TransactionalDBClient):
-    def __init__(self, connection: SqliteClient) -> None:
+class SqliteTransactionWrapper(BaseSqliteClient[CONN], TransactionalDBClient):
+    def __init__(self, connection: BaseSqliteClient[CONN]) -> None:
         self.capabilities = connection.capabilities
         self.connection_name = connection.connection_name
-        self._connection: aiosqlite.Connection = cast(aiosqlite.Connection, connection._connection)
+        self._connection: CONN = cast(CONN, connection._connection)  # ty:ignore[incompatible-mutable-override]
         self._lock = asyncio.Lock()
         self._savepoint: str | None = None
         self.log = connection.log
