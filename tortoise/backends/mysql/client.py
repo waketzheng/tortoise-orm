@@ -183,7 +183,7 @@ class MySQLClient(BaseDBAsyncClient):
         try:
             await self.execute_script(f"DROP DATABASE {self.database}")
         except errors.DatabaseError as e:  # pragma: nocoverage
-            logger.debug(str(e))
+            logger.debug("Failed to drop database %s: %s", self.database, e)
         await self.close()
 
     def acquire_connection(self) -> ConnectionWrapper | PoolConnectionWrapper:
@@ -225,7 +225,7 @@ class MySQLClient(BaseDBAsyncClient):
                 await cursor.execute(query, values)
                 rows = await cursor.fetchall()
                 if rows:
-                    fields = [f.name for f in cursor._result.fields]
+                    fields = [column[0] for column in cursor.description]
                     return cursor.rowcount, [dict(zip(fields, row, strict=False)) for row in rows]
                 return cursor.rowcount, []
 
