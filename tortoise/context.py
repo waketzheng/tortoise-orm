@@ -22,14 +22,16 @@ import contextlib
 import contextvars
 import importlib
 import os
+import sys
 from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
 from tortoise.backends.base.config_generator import generate_config
 from tortoise.config import TortoiseConfig
 from tortoise.connection import ConnectionHandler
 from tortoise.exceptions import ConfigurationError
+from tortoise.log import logger
 from tortoise.timezone import _reset_timezone_cache
 
 if TYPE_CHECKING:
@@ -494,6 +496,72 @@ class TortoiseContext:
         self._apps = None
         self._inited = False
         self.__exit__(exc_type, exc_val, exc_tb)
+
+
+class TortoiseLifespan(AbstractAsyncContextManager):
+    def __init__(
+        self,
+        config: dict | TortoiseConfig | None = None,
+        config_file: str | None = None,
+        db_url: str | None = None,
+        modules: dict[str, Iterable[str | ModuleType]] | None = None,
+        generate_schemas: bool = False,
+        add_exception_handlers: bool = False,
+        use_tz: bool = True,
+        timezone: str = "UTC",
+        *,
+        _create_db: bool = False,
+        _enable_global_fallback: bool = True,
+    ) -> None:
+        self.config = config
+        self.config_file = config_file
+        self.db_url = db_url
+        self.modules = modules
+        self.generate_schemas = generate_schemas
+        self.use_tz = use_tz
+        self.timezone = timezone
+        self._create_db = _create_db
+        self._enable_global_fallback = _enable_global_fallback
+        self._context: TortoiseContext | None = None
+
+    async def init_orm(self, ctx: TortoiseContext) -> TortoiseContext:
+        await ctx.init(
+            config=self.config,
+            config_file=self.config_file,
+            db_url=self.db_url,
+            modules=self.modules,
+            use_tz=self.use_tz,
+            timezone=self.timezone,
+            _create_db=self._create_db,
+            _enable_global_fallback=self._enable_global_fallback,
+        )
+        logger.info("Tortoise-ORM started, %s, %s", ctx.connections._get_storage(), ctx.apps)
+        if self.generate_schemas:
+            logger.info("Tortoise-ORM generating schema")
+            await ctx.generate_schemas()
+        self._context = ctx
+        return ctx
+
+    async def close_orm(self, *args) -> None:
+        if self._context is not None:
+            await self._context.__aexit__(*(args or (None, None, None)))
+            self._context = None
+        logger.info("Tortoise-ORM shutdown")
+
+    async def __aenter__(self) -> Self:
+        if self._context is not None:
+            raise RuntimeError("Already aentered!")
+        ctx = await TortoiseContext().__aenter__()
+        try:
+            await self.init_orm(ctx)
+        except BaseException:
+            await ctx.__aexit__(*sys.exc_info())
+            self._context = None
+            raise
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        await self.close_orm(exc_type, exc_val, exc_tb)
 
 
 @asynccontextmanager
